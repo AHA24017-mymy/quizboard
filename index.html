@@ -19,6 +19,7 @@
     .btn-danger { background: #e53935; }
     .btn-success { background: #43a047; }
     .btn-warn { background: #fb8c00; }
+    .btn-purple { background: #8e24aa; }
 
     /* 共通：クイズボードの見た目 */
     .board-box {
@@ -58,6 +59,18 @@
       touch-action: none; /* スマホでのスクロール誤爆防止 */
     }
     .board-img { pointer-events: none; }
+    .board-mask {
+      position: absolute;
+      inset: 0;
+      background: #0d47a1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: rgba(255, 255, 255, 0.75);
+      font-weight: bold;
+      font-size: 1.1rem;
+      z-index: 3;
+    }
 
     /* 参加者画面 */
     #join-screen { max-width: 400px; margin: 60px auto; text-align: center; }
@@ -76,6 +89,17 @@
       margin-bottom: 10px; font-weight: bold; background: #333;
     }
     .status-banner.locked { background: #d84315; }
+    .submit-row {
+      display: flex; align-items: center; gap: 10px; margin-top: 10px;
+    }
+    .submit-btn {
+      flex: 1; padding: 12px; font-size: 1.05rem;
+    }
+    .submit-status {
+      font-size: 0.85rem; color: #aaa; text-align: center; margin-top: 6px;
+    }
+    .submit-status.done { color: #66bb6a; font-weight: bold; }
+    .submit-status.dirty { color: #ffa726; font-weight: bold; }
 
     /* 一覧グリッド（主催者＆公開ボード表示用） */
     .grid {
@@ -90,11 +114,13 @@
     }
     .card-header {
       display: flex; justify-content: space-between; align-items: center;
-      font-weight: bold;
+      font-weight: bold; gap: 4px;
     }
+    .card-badges { display: flex; gap: 4px; }
     .card-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
     .badge { font-size: 0.75rem; padding: 2px 6px; border-radius: 4px; background: #555; }
     .badge.open { background: #43a047; }
+    .badge.submitted { background: #1e88e5; }
     .host-bar {
       position: sticky; top: 0; z-index: 10;
       background: #1e1e24; padding: 10px 0; border-bottom: 1px solid #444;
@@ -133,6 +159,10 @@
         <button id="clear-draw-btn" class="btn-warn">手書き消去</button>
         <button id="clear-all-btn" class="btn-danger">全消去</button>
       </div>
+      <div class="submit-row">
+        <button id="submit-btn" class="btn-success submit-btn">回答を提出する</button>
+      </div>
+      <div id="submit-status" class="submit-status">未提出</div>
     </div>
 
     <!-- 解答固定後に公開ボードを表示するエリア -->
@@ -148,6 +178,7 @@
       <h1 style="margin:0; margin-right:auto;">主催者パネル</h1>
       <button id="reset-all-btn" class="btn-danger">全員白紙に戻す</button>
       <button id="toggle-lock-btn" class="btn-warn">解答を固定する</button>
+      <button id="toggle-hide-btn">回答非表示: OFF</button>
       <button id="reveal-all-btn" class="btn-primary">全員公開</button>
       <button id="apply-correct-btn" class="btn-success">正解を反映（送信）</button>
     </div>
@@ -159,15 +190,15 @@
     import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
     import { getDatabase, ref, set, update, remove, onValue } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 
-    // ★ここにFirebaseの設定を貼り付け★
     const firebaseConfig = {
-     apiKey: "AIzaSyDdZ6BTf9m1wtaBz6oAJ6dCzO6geXZObVU",
-     authDomain: "boardgame-6f133.firebaseapp.com",
-     projectId: "boardgame-6f133",
-     storageBucket: "boardgame-6f133.firebasestorage.app",
-     messagingSenderId: "86375660642",
-     appId: "1:86375660642:web:aa6455a34395efba0ae53b",
-     measurementId: "G-T62HW8NWLT"
+      apiKey: "AIzaSyDdZ6BTf9m1wtaBz6oAJ6dCzO6geXZObVU",
+      authDomain: "boardgame-6f133.firebaseapp.com",
+      databaseURL: "https://boardgame-6f133-default-rtdb.asia-southeast1.firebasedatabase.app",
+      projectId: "boardgame-6f133",
+      storageBucket: "boardgame-6f133.firebasestorage.app",
+      messagingSenderId: "86375660642",
+      appId: "1:86375660642:web:aa6455a34395efba0ae53b",
+      measurementId: "G-T62HW8NWLT"
     };
 
     const app = initializeApp(firebaseConfig);
@@ -187,9 +218,10 @@
       document.getElementById("host-screen").classList.remove("hidden");
       const hostGrid = document.getElementById("host-grid");
       const toggleLockBtn = document.getElementById("toggle-lock-btn");
+      const toggleHideBtn = document.getElementById("toggle-hide-btn");
       let currentLocked = false;
       let currentPlayers = {};
-      // 主催者がチェックした「正解候補」を一時保持するSet
+      let hideMode = false;
       const selectedCorrectIds = new Set();
 
       onValue(quizRef, (snap) => {
@@ -203,6 +235,13 @@
         renderHostGrid();
       });
 
+      toggleHideBtn.onclick = () => {
+        hideMode = !hideMode;
+        toggleHideBtn.textContent = hideMode ? "回答非表示: ON" : "回答非表示: OFF";
+        toggleHideBtn.className = hideMode ? "btn-purple" : "";
+        renderHostGrid();
+      };
+
       function renderHostGrid() {
         hostGrid.innerHTML = "";
         Object.entries(currentPlayers).forEach(([id, p]) => {
@@ -210,15 +249,25 @@
           card.className = "card";
 
           const isChecked = selectedCorrectIds.has(id);
+          const shouldMask = hideMode && !p.revealed;
+          const isSubmitted = !!p.submitted;
 
           card.innerHTML = `
             <div class="card-header">
               <span>${escapeHtml(p.name)}</span>
-              <span class="badge ${p.revealed ? "open" : ""}">${p.revealed ? "公開中" : "非公開"}</span>
+              <div class="card-badges">
+                <span class="badge ${isSubmitted ? "submitted" : ""}">${isSubmitted ? "提出済" : "未提出"}</span>
+                <span class="badge ${p.revealed ? "open" : ""}">${p.revealed ? "公開中" : "非公開"}</span>
+              </div>
             </div>
             <div class="board-box ${p.correct ? "correct" : ""}">
-              <div class="board-text">${escapeHtml(p.text || "")}</div>
-              ${p.drawing ? `<img class="board-img" src="${p.drawing}">` : ""}
+              ${shouldMask
+                ? `<div class="board-mask">${isSubmitted ? "提出済（非表示中）" : "未提出（非表示中）"}</div>`
+                : `
+                  <div class="board-text">${escapeHtml(p.text || "")}</div>
+                  ${p.drawing ? `<img class="board-img" src="${p.drawing}">` : ""}
+                `
+              }
             </div>
             <div class="card-actions">
               <button class="reveal-btn ${p.revealed ? "" : "btn-primary"}" data-id="${id}">
@@ -234,7 +283,6 @@
           hostGrid.appendChild(card);
         });
 
-        // 個別公開ボタン
         hostGrid.querySelectorAll(".reveal-btn").forEach(btn => {
           btn.onclick = () => {
             const id = btn.dataset.id;
@@ -242,7 +290,6 @@
           };
         });
 
-        // 正解チェックボックス
         hostGrid.querySelectorAll(".correct-chk").forEach(chk => {
           chk.onchange = () => {
             if (chk.checked) selectedCorrectIds.add(chk.dataset.id);
@@ -250,7 +297,6 @@
           };
         });
 
-        // 参加者削除ボタン
         hostGrid.querySelectorAll(".del-btn").forEach(btn => {
           btn.onclick = () => {
             if (confirm("この参加者を削除しますか？")) {
@@ -261,26 +307,27 @@
         });
       }
 
-      // 全員白紙に戻す
       document.getElementById("reset-all-btn").onclick = () => {
         if (!confirm("全員のボードを白紙に戻し、ロックと公開をリセットしますか？")) return;
         selectedCorrectIds.clear();
-        const updates = { "quiz/locked": false };
+        const updates = {
+          "quiz/locked": false,
+          "quiz/resetId": Date.now()
+        };
         Object.keys(currentPlayers).forEach(id => {
           updates[`quiz/players/${id}/text`] = "";
           updates[`quiz/players/${id}/drawing`] = "";
           updates[`quiz/players/${id}/revealed`] = false;
           updates[`quiz/players/${id}/correct`] = false;
+          updates[`quiz/players/${id}/submitted`] = false;
         });
         update(ref(db), updates);
       };
 
-      // 解答を固定／解除
       toggleLockBtn.onclick = () => {
         update(quizRef, { locked: !currentLocked });
       };
 
-      // 全員公開
       document.getElementById("reveal-all-btn").onclick = () => {
         const updates = {};
         Object.keys(currentPlayers).forEach(id => {
@@ -289,7 +336,6 @@
         update(ref(db), updates);
       };
 
-      // 正解を反映（送信）
       document.getElementById("apply-correct-btn").onclick = () => {
         const updates = {};
         Object.keys(currentPlayers).forEach(id => {
@@ -309,6 +355,8 @@
       const myBoardBox = document.getElementById("my-board-box");
       const playerStatus = document.getElementById("player-status");
       const inputArea = document.getElementById("input-area");
+      const submitBtn = document.getElementById("submit-btn");
+      const submitStatus = document.getElementById("submit-status");
       const publicSection = document.getElementById("public-boards-section");
       const publicGrid = document.getElementById("public-boards-grid");
 
@@ -320,9 +368,12 @@
       let playerId = localStorage.getItem("quiz_player_id");
       let playerName = localStorage.getItem("quiz_player_name");
       let isLocked = false;
+      let wasLocked = false;
       let isDrawing = false;
       let isEraser = false;
-      let lastResetCheck = "";
+      let hasDrawn = false;
+      let isDirty = false; // 前回の提出から未送信の変更があるか
+      let lastResetId = null;
 
       if (playerId && playerName) {
         enterRoom(playerId, playerName);
@@ -338,7 +389,7 @@
         localStorage.setItem("quiz_player_id", playerId);
         localStorage.setItem("quiz_player_name", playerName);
         set(ref(db, `quiz/players/${playerId}`), {
-          name: playerName, text: "", drawing: "", revealed: false, correct: false
+          name: playerName, text: "", drawing: "", revealed: false, correct: false, submitted: false
         });
         enterRoom(playerId, playerName);
       };
@@ -349,19 +400,50 @@
         location.reload();
       };
 
+      // 未送信の変更がある状態にマークする
+      function markDirty() {
+        isDirty = true;
+        if (submitStatus.classList.contains("done")) {
+          submitStatus.textContent = "未送信の変更あり（再提出してください）";
+          submitStatus.className = "submit-status dirty";
+        }
+      }
+
+      // 現在のボード内容をFirebaseへ送信する関数
+      function sendAnswer(isAuto = false) {
+        if (!playerId) return;
+        const drawingData = hasDrawn ? canvas.toDataURL("image/png") : "";
+        update(ref(db, `quiz/players/${playerId}`), {
+          text: answerText.value,
+          drawing: drawingData,
+          submitted: true
+        });
+        isDirty = false;
+        const now = new Date();
+        const timeStr = `${now.getHours().toString().padStart(2, "0")}:${now.getMinutes().toString().padStart(2, "0")}:${now.getSeconds().toString().padStart(2, "0")}`;
+        submitStatus.textContent = isAuto
+          ? `締切のため自動提出されました（${timeStr}）`
+          : `提出済み（${timeStr}）※締切前なら再提出できます`;
+        submitStatus.className = "submit-status done";
+      }
+
+      // 提出ボタン
+      submitBtn.onclick = () => {
+        if (isLocked) return;
+        sendAnswer(false);
+      };
+
       function enterRoom(id, name) {
         joinScreen.classList.add("hidden");
         playerScreen.classList.remove("hidden");
         document.getElementById("player-name-label").textContent = `参加者: ${name}`;
 
-        // データベース監視
         onValue(quizRef, (snap) => {
           const data = snap.val() || {};
-          isLocked = !!data.locked;
+          const nextLocked = !!data.locked;
           const players = data.players || {};
           const me = players[id];
 
-          // 主催者に削除された場合
           if (!me) {
             alert("主催者によって退出されました。");
             localStorage.removeItem("quiz_player_id");
@@ -369,26 +451,36 @@
             return;
           }
 
-          // ロック状態の反映
-          playerStatus.textContent = isLocked ? "解答固定中（入力不可）" : "解答受付中";
+          // 受付中 → 締切に変わった瞬間、未送信の変更がある場合のみ自動提出する
+          if (!wasLocked && nextLocked) {
+            if (isDirty) {
+              sendAnswer(true);
+            }
+          }
+          wasLocked = nextLocked;
+          isLocked = nextLocked;
+
+          playerStatus.textContent = isLocked ? "解答固定中（入力・提出不可）" : "解答受付中";
           playerStatus.className = isLocked ? "status-banner locked" : "status-banner";
           answerText.disabled = isLocked;
+          submitBtn.disabled = isLocked;
           inputArea.style.opacity = isLocked ? "0.5" : "1";
 
-          // 正解状態の反映
           myBoardBox.classList.toggle("correct", !!me.correct);
 
-          // 主催者による白紙リセットを検知してローカルCanvasも消す
-          if (me.text === "" && me.drawing === "" && lastResetCheck !== "empty") {
-            ctx.clearRect(0, 0, canvas.width, canvas.height);
-            answerText.value = "";
-            myBoardText.textContent = "";
-            lastResetCheck = "empty";
-          } else if (me.text !== "" || me.drawing !== "") {
-            lastResetCheck = "filled";
+          if (data.resetId && data.resetId !== lastResetId) {
+            if (lastResetId !== null) {
+              ctx.clearRect(0, 0, canvas.width, canvas.height);
+              answerText.value = "";
+              myBoardText.textContent = "";
+              hasDrawn = false;
+              isDirty = false;
+              submitStatus.textContent = "未提出";
+              submitStatus.className = "submit-status";
+            }
+            lastResetId = data.resetId;
           }
 
-          // 解答固定後は公開されたボード一覧を表示
           if (isLocked) {
             publicSection.classList.remove("hidden");
             publicGrid.innerHTML = "";
@@ -411,14 +503,12 @@
         });
       }
 
-      // 文字入力の同期
       answerText.oninput = () => {
         if (isLocked) return;
         myBoardText.textContent = answerText.value;
-        update(ref(db, `quiz/players/${playerId}`), { text: answerText.value });
+        markDirty();
       };
 
-      // 手書き処理（Pointer Eventsでスマホ・PC両対応）
       function getPos(e) {
         const rect = canvas.getBoundingClientRect();
         return {
@@ -430,6 +520,8 @@
       canvas.onpointerdown = (e) => {
         if (isLocked) return;
         isDrawing = true;
+        hasDrawn = true;
+        markDirty();
         canvas.setPointerCapture(e.pointerId);
         const pos = getPos(e);
         ctx.beginPath();
@@ -454,13 +546,10 @@
       const finishStroke = () => {
         if (!isDrawing) return;
         isDrawing = false;
-        // 描き終わったタイミングで画像を送信
-        update(ref(db, `quiz/players/${playerId}`), { drawing: canvas.toDataURL("image/png") });
       };
       canvas.onpointerup = finishStroke;
       canvas.onpointercancel = finishStroke;
 
-      // ツールボタン
       const penBtn = document.getElementById("pen-btn");
       const eraserBtn = document.getElementById("eraser-btn");
       penBtn.onclick = () => {
@@ -476,19 +565,24 @@
       document.getElementById("clear-draw-btn").onclick = () => {
         if (isLocked) return;
         ctx.clearRect(0, 0, canvas.width, canvas.height);
-        update(ref(db, `quiz/players/${playerId}`), { drawing: "" });
+        hasDrawn = false;
+        markDirty();
       };
       document.getElementById("clear-all-btn").onclick = () => {
         if (isLocked) return;
         ctx.clearRect(0, 0, canvas.width, canvas.height);
         answerText.value = "";
         myBoardText.textContent = "";
-        update(ref(db, `quiz/players/${playerId}`), { text: "", drawing: "" });
+        hasDrawn = false;
+        markDirty();
       };
     }
 
     function escapeHtml(str) {
-      return str.replace(/[&<>"']/g, m => ({ '&':'&','<':'<','>':'>','"':'"',"'":''' }[m]));
+      if (str === null || str === undefined) return "";
+      const div = document.createElement("div");
+      div.textContent = String(str);
+      return div.innerHTML;
     }
   </script>
 </body>
